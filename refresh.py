@@ -54,13 +54,39 @@ def merge(p,special,total,stamp,end):
  msg=f'官方28種指數驗證通過；新增 {added} 筆、修正 {changed} 筆；最新完整月 {sm}'
  events=(p['events']+[dict(time=stamp,message=msg)])[-100:] if added or changed else p['events']
  return dict(data=data,history=history,revisions=list(revisions.values()),events=events,status=msg,mail_status='暫不啟用',coverage=cov,health=[dict(source='官方CCI 19組',rows=len(special),ok=True),dict(source='完整總指數Excel',rows=len(total),ok=True)],last_checked=stamp,updating=False)
+def record(stamp, message, failed=False):
+    line = f'{stamp} | {message}'
+    print(line, file=sys.stderr if failed else sys.stdout)
+    summary = os.environ.get('GITHUB_STEP_SUMMARY')
+    if summary:
+        try:
+            with open(summary, 'a', encoding='utf-8') as out:
+                out.write('### CCI 每日檢查（V6）\n\n' + line + '\n')
+        except OSError as exc:
+            print('無法寫入執行摘要', exc, file=sys.stderr)
+
 def run():
- p=json.loads(DEST.read_text()) if DEST.exists() else initial();stamp=now();end=datetime.now(ZoneInfo('Asia/Taipei')).date().replace(day=1)-timedelta(days=1)
- try:
-  s=fetch_all(end=end); t=total_fetch();p=merge(p,s,t,stamp,end.strftime('%Y-%m'));save(p);print(p['status']);return 0
- except Exception as e:
-  # Prior published values are untouched; status records failure and workflow fails visibly.
-  p.update(status='更新未完成，保留既有資料：'+str(e)[:300],last_checked=stamp,health=[dict(source='官方整批驗證',rows=0,ok=False)],updating=False);save(p);print(p['status'],file=sys.stderr);return 1
+    stamp = now()
+    try:
+        # Never silently regenerate a missing production history from the seed.
+        current = json.loads(DEST.read_text(encoding='utf-8'))
+        end = datetime.now(ZoneInfo('Asia/Taipei')).date().replace(day=1) - timedelta(days=1)
+        special = fetch_all(end=end)
+        total = total_fetch()
+        candidate = merge(current, special, total, stamp, end.strftime('%Y-%m'))
+        def values(snapshot):
+            return {ident(r): r['value'] for r in snapshot['data']}
+        if values(current) == values(candidate):
+            record(stamp, candidate['status'] + '。數值無異動，未寫入網站資料。')
+            return 0
+        save(candidate)
+        record(stamp, candidate['status'] + '。已更新 public/data.json，請另查 Git 推送及 Netlify 發布結果。')
+        return 0
+    except Exception as exc:
+        record(stamp, '檢查失敗，未發布新資料。請查看執行紀錄。', failed=True)
+        print(str(exc)[:500], file=sys.stderr)
+        return 1
+
 if __name__=='__main__':
  if '--init' in sys.argv:
   if DEST.exists():raise SystemExit('拒絕覆蓋既有資料')
